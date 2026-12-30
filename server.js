@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
+import { forwardCoreRequest, readCoreBody } from './src/services/lyriq_core_bridge.js';
 import { MetaCloudWhatsAppAdapter } from './src/services/whatsapp_adapter.js';
 import { generateIdempotencyKey, calculate24hWindowExpiry, isWithin24hWindow, determineTargetAgent, isSensitiveAction, isPromptInjectionAttempt } from './src/services/whatsapp_service.js';
 import { ImapSmtpEmailAdapter } from './src/services/email_adapter.js';
@@ -1667,6 +1668,28 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    // Core owns organization membership, entitlement and BYOK decisions.
+    // This bridge forwards only an explicit route list and the caller's Auth token.
+    if (pathName.startsWith('/api/core/')) {
+      let body = null;
+      if (method === 'POST' || method === 'PUT') {
+        const parsed = await readCoreBody(req);
+        if (parsed.status !== 200) {
+          return sendError(res, parsed.status, 'CORE_INVALID_BODY',
+            parsed.status === 413 ? 'Requisição muito grande.' : 'JSON inválido.',
+            'Envie um objeto JSON válido dentro do limite.', 'blocking', null, reqId);
+        }
+        body = parsed.body;
+      }
+      const result = await forwardCoreRequest({
+        method, pathName, authorization: req.headers.authorization, body,
+        baseUrl: process.env.CORE_API_URL
+      });
+      res.writeHead(result.status, { 'Content-Type': 'application/json' });
+      res.end(result.body === null ? '' : JSON.stringify(result.body));
+      return;
+    }
+
     // ----------------------------------------------------
     // 10.1 Provider Connection Endpoints
     // ----------------------------------------------------
